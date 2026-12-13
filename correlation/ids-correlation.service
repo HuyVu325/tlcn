@@ -1,0 +1,20 @@
+[Unit]
+Description=Hybrid IDS - Correlation worker (ghép alert Snort + ML)
+After=network-online.target elasticsearch.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/hybrid-ids/correlation
+Environment=PYTHONDONTWRITEBYTECODE=1
+# Tạo/cập nhật index template mỗi lần khởi động (PUT, chạy lại nhiều lần không sao).
+# ES chưa sẵn sàng -> lệnh này lỗi -> systemd thử lại sau RestartSec.
+ExecStartPre=/usr/bin/python3 correlate.py --config config.json --setup
+ExecStart=/usr/bin/python3 -u correlate.py --config config.json
+Restart=always
+RestartSec=10
+# Chỉ gọi ES qua HTTP, không cần root.
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target

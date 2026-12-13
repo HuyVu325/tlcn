@@ -1,0 +1,13 @@
+{
+  "_comment": "Cấu hình correlation worker. Chỉ cần ghi các khóa muốn đổi; còn lại lấy mặc định trong config.py.",
+  "es_url": "http://localhost:9200",
+  "snort_index": "ids-alerts-*",
+  "ml_index": "ids-ml-alerts-*",
+  "output_index_prefix": "ids-correlated",
+  "home_net": ["192.168.189.138/32"],
+  "require_target_in_home_net": true,
+  "merge_gap_seconds": 60,
+  "finalize_delay_seconds": 120,
+  "lookback_seconds": 7200,
+  "poll_seconds": 30
+}
