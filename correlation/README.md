@@ -9,7 +9,7 @@ Elasticsearch, gom thành *sự cố* (incident) và ghi vào `ids-correlated-YY
 | `Signature-only` | chỉ Snort phát hiện | medium (0.7) |
 | `Anomaly-only` | chỉ ML phát hiện — có thể là tấn công chưa có rule **hoặc** báo động giả | low (0.4) |
 
-Chỉ dùng thư viện chuẩn Python 3.10+, không cần cài thêm gói.
+Chỉ dùng thư viện chuẩn Python 3.10+.
 
 ## Các file
 
@@ -113,17 +113,6 @@ kèm "FPR giảm (ML → Hybrid-AND)" so với mục tiêu ≥ 20%; (2) Recall t
 hai nhánh bỏ sót; và độ trễ của ML (để chọn grace period). Khoảng thời gian mặc định lấy theo
 ground-truth; đổi bằng `--since` / `--until`.
 
-## Lưu ý: lỗi múi giờ của nhánh ML (đã sửa ở commit `7d21686`)
-
-`detect.py` đọc `Timestamp` của CICFlowMeter (vốn là UTC) như giờ `America/Moncton`, nên
-`flow_start_time` của alert ML bị **dời về sau 4 giờ** (3 giờ vào mùa hè). Cho tới khi nhánh ML
-sửa, alert ML sẽ không khớp với Snort.
-
-`--ml-time-shift-seconds -14400` dịch thời gian alert ML để **thử nghiệm** worker trên dữ liệu
-hiện có. Tham số này cố ý chỉ có ở dòng lệnh, không có trong `config.json`, và **không được dùng
-cho số liệu báo cáo**. Nhánh ML đã sửa (`IDS_RUNTIME_TIMEZONE`, mặc định UTC), nên với dữ liệu
-ghi từ 12/12 trở đi không cần tham số này nữa.
-
 ## Hạn chế đã biết
 
 - Tấn công liên tục từ một IP được gộp thành **một** sự cố dài (vd cả `test_attacks.sh` trong
@@ -137,6 +126,12 @@ ghi từ 12/12 trở đi không cần tham số này nữa.
 
 ## Test
 
+Chạy bằng pytest có sẵn trong môi trường của ML:
+
 ```bash
-python3 -m pytest -q tests      # cần pytest (có sẵn trong ML_Branch/.venv)
+cd correlation
+~/tlcn/ML_Branch/.venv/bin/python -m pytest -q -p no:cacheprovider tests   # mong đợi: 31 passed
 ```
+
+Hoặc cài pytest cho Python hệ thống: `sudo apt-get install -y python3-pytest` rồi
+`python3 -m pytest -q -p no:cacheprovider tests`.

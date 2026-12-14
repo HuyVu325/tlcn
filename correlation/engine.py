@@ -66,7 +66,6 @@ def correlate(
     *,
     window_start: dt.datetime | None = None,
     finalize_all: bool = False,
-    ml_time_shift: dt.timedelta = dt.timedelta(0),
 ) -> tuple[list[Incident], Stats]:
     """Chạy đủ 4 bước, trả về các sự cố đã chốt kèm thống kê.
 
@@ -78,7 +77,7 @@ def correlate(
     merge_gap = dt.timedelta(seconds=cfg["merge_gap_seconds"])
     grace_period = dt.timedelta(seconds=cfg["finalize_delay_seconds"])
 
-    alerts = normalize_all(snort_docs, ml_docs, home_net, ml_time_shift, stats)
+    alerts = normalize_all(snort_docs, ml_docs, home_net, stats)
 
     if cfg["require_target_in_home_net"]:
         alerts = keep_in_scope(alerts, home_net, stats)
@@ -100,7 +99,6 @@ def normalize_all(
     snort_docs: Iterable[RawDoc],
     ml_docs: Iterable[RawDoc],
     home_net: list[Network],
-    ml_time_shift: dt.timedelta,
     stats: Stats,
 ) -> list[Alert]:
     """Chuyển mọi alert gốc thành Alert. Alert lỗi bị bỏ qua chứ không làm dừng worker."""
@@ -117,7 +115,7 @@ def normalize_all(
     for doc_id, doc in ml_docs:
         stats.ml_in += 1
         try:
-            alerts.append(from_ml(doc_id, doc, home_net, ml_time_shift))
+            alerts.append(from_ml(doc_id, doc, home_net))
         except (KeyError, ValueError) as exc:
             stats.bad += 1
             log.warning("bỏ qua alert ML %s: %s", doc_id, exc)

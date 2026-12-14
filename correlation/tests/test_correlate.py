@@ -98,15 +98,6 @@ def test_late_ml_alert_within_grace_upgrades_to_confirmed():
     assert [i.status for i in later] == [CONFIRMED]
 
 
-def test_ml_time_shift_realigns_shifted_alerts():
-    four_hours = dt.timedelta(hours=4)
-    shifted = ml("m1", 30 + 4 * 3600, 50 + 4 * 3600)
-    without, _ = run([snort("s1", 34)], [shifted], now=LATE + four_hours)
-    assert sorted(i.status for i in without) == [ANOMALY_ONLY, SIGNATURE_ONLY]
-    with_shift, _ = run([snort("s1", 34)], [shifted], now=LATE + four_hours, ml_time_shift=-four_hours)
-    assert [i.status for i in with_shift] == [CONFIRMED]
-
-
 def test_truncated_incident_at_window_edge_is_skipped():
     incidents, stats = run([snort("s1", 10)], [], window_start=T0)
     assert incidents == [] and stats.truncated == 1

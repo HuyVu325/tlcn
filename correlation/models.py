@@ -26,8 +26,8 @@ ANOMALY_ONLY = "Anomaly-only"      # chỉ ML phát hiện
 def parse_time(value: Any) -> dt.datetime:
     """Chuỗi ISO-8601 ("...Z" hoặc "...+07:00") -> datetime UTC.
 
-    Chuỗi không ghi múi giờ bị từ chối: đoán múi giờ chính là nguyên nhân của lỗi
-    lệch 4 tiếng ở nhánh ML.
+    Chuỗi không ghi múi giờ bị từ chối thay vì đoán: đoán sai múi giờ sẽ làm alert hai
+    nhánh lệch nhau hàng giờ và không bao giờ ghép được.
     """
     if isinstance(value, dt.datetime):
         parsed = value

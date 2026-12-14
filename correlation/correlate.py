@@ -45,7 +45,6 @@ def run_once(
     since: dt.datetime,
     until: dt.datetime,
     finalize_all: bool,
-    ml_time_shift: dt.timedelta,
     dry_run: bool,
     window_start: dt.datetime | None,
 ) -> Stats:
@@ -57,17 +56,14 @@ def run_once(
     snort_docs = es.search_time_range(cfg["snort_index"], "@timestamp", since, until, size)
 
     # Alert ML đọc theo flow_start_time. Lùi mép đầu thêm merge_gap để không sót flow
-    # bắt đầu hơi sớm nhưng vẫn thuộc sự cố. Trừ ml_time_shift vì thời gian trong ES
-    # là thời gian chưa dịch.
+    # bắt đầu hơi sớm nhưng vẫn thuộc sự cố.
     merge_gap = dt.timedelta(seconds=cfg["merge_gap_seconds"])
     ml_docs = es.search_time_range(cfg["ml_index"], "flow_start_time",
-                                   since - ml_time_shift - merge_gap,
-                                   until - ml_time_shift, size)
+                                   since - merge_gap, until, size)
 
     # 2. Đối chiếu
     incidents, stats = correlate(snort_docs, ml_docs, cfg, now,
-                                 window_start=window_start, finalize_all=finalize_all,
-                                 ml_time_shift=ml_time_shift)
+                                 window_start=window_start, finalize_all=finalize_all)
 
     # 3. Ghi kết quả, mỗi sự cố vào index của ngày nó bắt đầu
     output = []
@@ -94,9 +90,6 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--until", help="chế độ batch: thời điểm kết thúc (mặc định: bây giờ)")
     parser.add_argument("--dry-run", action="store_true",
                         help="in kết quả ra màn hình, không ghi Elasticsearch")
-    parser.add_argument("--ml-time-shift-seconds", type=float, default=0.0,
-                        help="CHỈ ĐỂ THỬ NGHIỆM: cộng vào thời gian alert ML (vd -14400 khi "
-                             "detect.py còn lệch múi giờ). Không dùng cho số liệu báo cáo.")
     parser.add_argument("-v", "--verbose", action="store_true")
     return parser.parse_args(argv)
 
@@ -109,11 +102,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     cfg = load_config(args.config)
     es = ElasticClient(cfg["es_url"])
 
-    ml_time_shift = dt.timedelta(seconds=args.ml_time_shift_seconds)
-    if ml_time_shift:
-        log.warning("đang dịch thời gian alert ML %+.0f s (chỉ để thử nghiệm)",
-                    ml_time_shift.total_seconds())
-
     # --- Chế độ 1: tạo index template ---
     if args.setup:
         es.create_template()
@@ -125,7 +113,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         since = parse_time(args.since)
         until = parse_time(args.until) if args.until else dt.datetime.now(UTC)
         stats = run_once(es, cfg, since=since, until=until, finalize_all=True,
-                         ml_time_shift=ml_time_shift, dry_run=args.dry_run, window_start=None)
+                         dry_run=args.dry_run, window_start=None)
         log.info("batch %s -> %s: %s", iso(since), iso(until), stats.as_dict())
         return 0
 
@@ -135,8 +123,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         since = until - dt.timedelta(seconds=cfg["lookback_seconds"])
         try:
             stats = run_once(es, cfg, since=since, until=until, finalize_all=False,
-                             ml_time_shift=ml_time_shift, dry_run=args.dry_run,
-                             window_start=since)
+                             dry_run=args.dry_run, window_start=since)
             log.info("vòng đối chiếu: %s", stats.as_dict())
         except (RuntimeError, OSError) as exc:
             # Elasticsearch tạm lỗi -> ghi log rồi thử lại ở vòng sau, không dừng worker.

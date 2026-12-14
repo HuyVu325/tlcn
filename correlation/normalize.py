@@ -11,7 +11,6 @@ Sau bước này, hai loại alert giống hệt nhau về dạng và đem so đ
 
 from __future__ import annotations
 
-import datetime as dt
 import ipaddress
 from typing import Any, Iterable
 
@@ -94,15 +93,11 @@ def from_ml(
     doc_id: str,
     doc: dict[str, Any],
     home_net: list[Network],
-    time_shift: dt.timedelta = dt.timedelta(0),
 ) -> Alert:
-    """Alert ML (flow hoặc cửa sổ 60 s) -> Alert.
-
-    time_shift chỉ dùng để thử nghiệm khi nhánh ML còn lỗi lệch múi giờ.
-    """
-    start = parse_time(doc["flow_start_time"]) + time_shift
+    """Alert ML (flow hoặc cửa sổ 60 s) -> Alert."""
+    start = parse_time(doc["flow_start_time"])
     if doc.get("flow_end_time"):
-        end = parse_time(doc["flow_end_time"]) + time_shift
+        end = parse_time(doc["flow_end_time"])
     else:
         end = start
 
