@@ -81,6 +81,21 @@ curl -s 'localhost:9200/ids-correlated-*/_search?size=0' -H 'Content-Type: appli
   -d '{"aggs":{"s":{"terms":{"field":"status"}}}}'
 ```
 
+## Hiển thị trên Kibana
+
+Dashboard **Hybrid IDS — Alert Correlation** hiển thị dữ liệu `ids-correlated-*`
+(KPI theo trạng thái, timeline, top attacker/target, phân bố category/confidence
+và bảng chi tiết sự cố). Cài đặt và import tự động:
+
+```bash
+sudo bash ../kibana/install_kibana.sh
+# hoặc nếu đã có Kibana:
+python3 ../kibana/setup_kibana.py --kibana-url http://localhost:5601
+```
+
+Mở `http://<IP-máy-IDS>:5601/app/dashboards#/view/ids-correlated-dashboard`.
+Chi tiết xem [`../kibana/README.md`](../kibana/README.md).
+
 ## Đánh giá (`evaluate.py`)
 
 Chấm từng **ô = (IP, phút UTC)**: một IP trong một phút tính một lần, dù có 1 hay 1.000 alert,
