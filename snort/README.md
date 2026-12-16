@@ -266,11 +266,19 @@ sudo journalctl -u ids-shipper -f
 
 ```bash
 cd ~/tlcn/snort
-sudo bash scripts/reset_demo.sh
+sudo bash scripts/reset_demo.sh        # hỏi xác nhận; thêm -y để bỏ qua
 ```
 
-Script: dừng Snort live cũ (nếu có), xoá index `ids-alerts-*`, xoá
-log alert cũ, và đảm bảo `ids-shipper` đang chạy.
+Script dọn **toàn bộ** dữ liệu cũ trên máy IDS:
+
+- dừng Snort live, `ids-shipper`, `ids-correlation` và pipeline ML (`idsctl stop`);
+- xoá index `ids-alerts-*`, `ids-ml-alerts-*`, `ids-ml-flows-*`, `ids-correlated-*`;
+- xoá `alert_json.txt`, `alert_fast.txt` và vị trí đọc của shipper (`/var/lib/ids-shipper.state`);
+- xoá pcap, flow CSV, spool, state và log runtime của ML (`ML_Branch/data/runtime/`, `ML_Branch/logs/`);
+- bật lại `ids-shipper` và `ids-correlation`.
+
+Giữ nguyên model ML, cấu hình, rules, index template, dashboard Kibana và `~/eval`. Nhánh ML ở chỗ
+khác repo thì chỉ đường bằng `ML_DIR=...`; `~/eval` ở chỗ khác thì `EVAL_DIR=...`.
 
 ### 7.2 Chạy Snort live + tấn công từ máy Hacker
 
@@ -296,7 +304,23 @@ Trên **Hacker (.139)** — sinh tấn công thật (flood → quét cổng → 
 
 ```bash
 sudo bash scripts/test_attacks.sh 192.168.189.138
+sudo bash scripts/test_attacks.sh 192.168.189.138 --rounds 3 --pause 120   # lặp 3 vòng
+sudo bash scripts/test_attacks.sh 192.168.189.138 --unknown                # thêm 4 bước không có rule
+sudo bash scripts/test_attacks.sh 192.168.189.138 --only-unknown           # chỉ 4 bước không có rule
 ```
+
+4 bước **không có rule Snort** (để kiểm tra nhánh ML bắt được tấn công ngoài chữ ký,
+tức sự cố `Anomaly-only`). Vẫn thuộc 3 nhóm tấn công, nhưng nằm ngoài các rule hiện có:
+
+| Bước (`activity`) | Nhóm | Vì sao Snort không bắt |
+|---|---|---|
+| `ack_flood` — `hping3 -A --flood` | ddos | rule flood chỉ bắt SYN (1000001) và RST (1000002) |
+| `icmp_ts_flood` — ICMP timestamp (type 13) | ddos | rule 1000003 chỉ bắt `itype:8` |
+| `slowloris` — 200 kết nối HTTP giữ dở, 90 s | ddos | mở ~5 kết nối/s, dưới ngưỡng 100 GET / 5 s của 1000006 |
+| `http_signin_brute` — POST `/signin`, 60 s | brute-force | URI không chứa `login` (1002004), Apache trả 404 chứ không phải 401 (1002005) |
+
+Cần chạy thử từng bước một lần để xác nhận Snort thật sự không báo (built-in/inspector
+có thể bắt ngoài dự kiến).
 
 Trên **Client (.161)** — sinh traffic bình thường để đo báo động giả. Script chạy
 **nhiều người dùng song song, mỗi người một IP**. Script tự gắn IP phụ
@@ -305,6 +329,7 @@ Trên **Client (.161)** — sinh traffic bình thường để đo báo động 
 ```bash
 sudo apt-get install -y curl sshpass openssh-client
 bash scripts/benign_traffic.sh 192.168.189.138                       # mặc định: 5 người, 30 phút, mixed
+bash scripts/benign_traffic.sh 192.168.189.138 30 --rounds 3 --pause 300   # 3 vòng x 30 phút
 ```
 
 Mode: `low` (nghỉ 5–20 s, người dùng thường), `high` (nghỉ 1–5 s, admin bận), `mixed`
