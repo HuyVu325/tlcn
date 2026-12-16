@@ -115,12 +115,30 @@ Hệ thống được chấm: `Snort`, `ML` (cùng `ML-flow`, `ML-window`), `Hyb
 - Ô vừa có tấn công vừa có hoạt động bình thường tính là tấn công.
 - Alert ML có nguồn là Victim được đảo chiều như worker.
 
-```bash
-# chép file CSV từ máy Hacker và Client về IDS trước, rồi:
-python3 evaluate.py --config config.json \
-    --attack-logs attack_logs/ --benign-logs benign_logs/ \
-    --json-out ketqua.json --cells-csv o.csv      # tuỳ chọn: lưu kết quả, vẽ biểu đồ
+Mỗi lần thí nghiệm lưu trong một thư mục `~/eval/run_<ngày>_<giờ>/` trên máy IDS
+(ngày giờ UTC lúc bắt đầu tấn công, vd `run_20261213_0816`):
+
 ```
+~/eval/run_20261213_0816/
+├── attack/        # attack_*.csv chép từ máy Hacker (snort/scripts/attack_logs/)
+├── benign/        # benign_*.csv chép từ máy Client (snort/scripts/benign_logs/)
+├── ketqua.json    # do evaluate.py ghi
+├── ketqua.txt     # bảng kết quả (tee)
+└── o.csv          # kết quả từng ô
+```
+
+```bash
+R=~/eval/run_20261213_0816
+mkdir -p $R/attack $R/benign
+# chép CSV về, vd: scp <hacker>:tlcn/snort/scripts/attack_logs/*.csv $R/attack/
+#                  scp <client>:tlcn/snort/scripts/benign_logs/*.csv $R/benign/
+python3 evaluate.py --config config.json \
+    --attack-logs $R/attack --benign-logs $R/benign \
+    --json-out $R/ketqua.json --cells-csv $R/o.csv | tee $R/ketqua.txt
+```
+
+**Chấm trước khi reset.** `evaluate.py` đọc alert trong Elasticsearch; `snort/scripts/reset_demo.sh`
+xoá các index đó nên sau reset không chấm lại được.
 
 In ra: (1) TP/FP/FN/TN, Precision, Recall, F1, FPR và cận trên 95% của FPR cho từng hệ thống,
 kèm "FPR giảm (ML → Hybrid-AND)" so với mục tiêu ≥ 20%; (2) Recall theo loại tấn công;
