@@ -7,9 +7,14 @@
 # Chạy trên máy CLIENT bằng user thường (script tự gọi sudo để gắn/gỡ IP phụ).
 # Cần cài: sudo apt-get install -y curl sshpass openssh-client iputils-ping
 #
-# Dùng:    bash scripts/benign_traffic.sh <victim-ip> [số-phút] [mode] [số-người] [ip-đầu]
+# Dùng:    bash scripts/benign_traffic.sh <victim-ip> [số-phút] [mode] [số-người] [ip-đầu] [tuỳ chọn]
 #   vd:    bash scripts/benign_traffic.sh 192.168.189.138             # 5 người, 30 phút, mixed
 #          bash scripts/benign_traffic.sh 192.168.189.138 2 high 2    # thử nhanh
+#          bash scripts/benign_traffic.sh 192.168.189.138 30 --rounds 3 --pause 300
+#
+#   --rounds N  chạy lặp N vòng, mỗi vòng <số-phút> phút (mặc định 1)
+#   --pause S   nghỉ S giây giữa hai vòng (mặc định 60); IP phụ giữ nguyên suốt các vòng
+#   Mỗi vòng ghi file ground-truth mới cho từng người.
 #
 #   mode (mặc định mixed):
 #     low  : nhịp người dùng bình thường, nghỉ 5–20 s giữa các thao tác
@@ -26,6 +31,21 @@
 # Tài khoản lấy theo setup_victim.sh (user mồi test / admin HTTP Basic).
 set -uo pipefail
 
+# Tách tuỳ chọn --rounds/--pause khỏi tham số vị trí (đặt ở đâu cũng được)
+ROUNDS=1
+PAUSE=60
+POS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --rounds) ROUNDS="${2:-}"; shift 2 ;;
+        --pause)  PAUSE="${2:-}"; shift 2 ;;
+        -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*)       echo "Tuỳ chọn lạ: $1"; exit 1 ;;
+        *)        POS+=("$1"); shift ;;
+    esac
+done
+set -- "${POS[@]}"
+
 TARGET="${1:-192.168.189.138}"
 MINUTES="${2:-30}"
 MODE="${3:-mixed}"
@@ -37,6 +57,8 @@ SRC_IP="${BENIGN_SRC_IP:-}"
 
 case "$MODE" in low|high|mixed) ;; *) echo "Mode phải là low, high hoặc mixed"; exit 1 ;; esac
 case "$USERS" in ""|*[!0-9]*|0) echo "Số người phải là số nguyên >= 1"; exit 1 ;; esac
+case "$ROUNDS" in ""|*[!0-9]*|0) echo "--rounds phải là số nguyên >= 1"; exit 1 ;; esac
+case "$PAUSE" in ""|*[!0-9]*) echo "--pause phải là số giây (số nguyên >= 0)"; exit 1 ;; esac
 
 command -v curl    >/dev/null || { echo "Thiếu curl: sudo apt-get install -y curl"; exit 1; }
 command -v sshpass >/dev/null || { echo "Thiếu sshpass: sudo apt-get install -y sshpass"; exit 1; }
@@ -160,7 +182,7 @@ run_many_users() {
     trap cleanup_many EXIT
     trap 'cleanup_many; exit 130' INT TERM   # Ctrl+C: dọn dẹp rồi thoát hẳn
 
-    echo "== $USERS người dùng -> $TARGET trong $MINUTES phút (mode=$MODE), card $IFACE =="
+    echo "== $USERS người dùng -> $TARGET, $ROUNDS vòng x $MINUTES phút (mode=$MODE), card $IFACE =="
     sudo -v || { echo "Cần quyền sudo để gắn IP phụ"; exit 1; }
 
     # 1. Gắn IP phụ (sau khi chắc chắn không máy nào đang dùng)
@@ -178,8 +200,27 @@ run_many_users() {
         echo "  đã gắn $ip"
     done
 
+    # File màn hình mỗi người: xoá trắng một lần, các vòng ghi nối tiếp
+    for ip in "${IPS[@]}"; do : > "$LOG_DIR/output_${ip}.txt"; done
+
+    local round
+    for round in $(seq 1 "$ROUNDS"); do
+        echo
+        echo "======== Vòng $round/$ROUNDS ========"
+        run_round
+        if [ "$round" -lt "$ROUNDS" ] && [ "$PAUSE" -gt 0 ]; then
+            echo
+            echo "== Nghỉ $PAUSE s trước vòng tiếp theo =="
+            sleep "$PAUSE"
+        fi
+    done
+}
+
+# Một vòng: khởi động tất cả người dùng, chờ xong, in tóm tắt
+run_round() {
+    PIDS=()
     # 2. Khởi động từng người dùng (script tự gọi lại chính nó), lệch nhau vài giây
-    local n=0 user_mode out
+    local n=0 user_mode out ip
     for ip in "${IPS[@]}"; do
         n=$((n + 1))
         if [ "$MODE" = "mixed" ]; then
@@ -189,19 +230,19 @@ run_many_users() {
         fi
         out="$LOG_DIR/output_${ip}.txt"
         BENIGN_SRC_IP="$ip" bash "$SCRIPT_DIR/benign_traffic.sh" "$TARGET" "$MINUTES" "$user_mode" \
-            > "$out" 2>&1 &
+            >> "$out" 2>&1 &
         PIDS+=("$!")
         echo "  người dùng $n: $ip  mode=$user_mode  (màn hình: $out)"
         sleep $((RANDOM % 5 + 1))
     done
 
     echo
-    echo "== Đang chạy. Ctrl+C để dừng sớm. Kết thúc lúc khoảng $(date -d "+$MINUTES min" +%H:%M) =="
+    echo "== Đang chạy. Ctrl+C để dừng sớm. Vòng này kết thúc lúc khoảng $(date -d "+$MINUTES min" +%H:%M) =="
     wait "${PIDS[@]}"
 
-    # 3. Tóm tắt: mỗi người bao nhiêu thao tác, bao nhiêu lỗi
+    # 3. Tóm tắt: mỗi người bao nhiêu thao tác, bao nhiêu lỗi (file mới nhất = vòng này)
     echo
-    echo "== Tóm tắt =="
+    echo "== Tóm tắt vòng =="
     local f total fails
     for ip in "${IPS[@]}"; do
         f="$(ls -t "$LOG_DIR"/benign_*_"$ip".csv 2>/dev/null | head -1)"
