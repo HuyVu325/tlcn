@@ -7,7 +7,7 @@
         |  Bước 2. lọc phạm vi        keep_in_scope()
         v
     Alert nhắm vào Victim
-        |  Bước 3. gom thành sự cố    group_into_incidents()
+        |  Bước 3. ghép + gom sự cố   group_by_overlap()
         v
     Incident (đang mở hoặc đã xong)
         |  Bước 4. chốt sự cố         pick_finished()
@@ -19,6 +19,7 @@ File này không đọc hay ghi Elasticsearch, nên test được hoàn toàn b�
 
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import logging
 from dataclasses import asdict, dataclass
@@ -27,7 +28,7 @@ from typing import Any, Iterable
 from models import ANOMALY_ONLY, CONFIRMED, SIGNATURE_ONLY, Alert, Incident, iso
 from normalize import Network, from_ml, from_snort, ip_in, parse_networks
 
-WORKER_VERSION = "1.0.0"
+WORKER_VERSION = "1.1.0"
 
 log = logging.getLogger("correlate")
 
@@ -82,7 +83,8 @@ def correlate(
     if cfg["require_target_in_home_net"]:
         alerts = keep_in_scope(alerts, home_net, stats)
 
-    incidents = group_into_incidents(alerts, merge_gap)
+    tolerance = dt.timedelta(seconds=cfg["match_tolerance_seconds"])
+    incidents = group_by_overlap(alerts, merge_gap, tolerance)
 
     finished = pick_finished(incidents, now, grace_period, merge_gap,
                              window_start, finalize_all, stats)
@@ -165,6 +167,86 @@ def group_into_incidents(alerts: Iterable[Alert], merge_gap: dt.timedelta) -> li
 
     incidents.sort(key=lambda i: (i.start, i.attacker_ip, i.target_ip))
     return incidents
+
+
+def group_by_overlap(
+    alerts: Iterable[Alert],
+    merge_gap: dt.timedelta,
+    tolerance: dt.timedelta,
+) -> list[Incident]:
+    """Gom alert thành sự cố, ghép hai nhánh theo từng cặp alert.
+
+    Bước 3a. Với từng cặp (attacker, target), đánh dấu từng alert:
+      * alert Snort "đã ghép" nếu thời điểm của nó nằm trong khoảng [start, end] của
+        ít nhất một alert ML (nới mỗi bên thêm tolerance);
+      * alert ML "đã ghép" nếu trong khoảng của nó có ít nhất một alert Snort.
+    Bước 3b. Chia alert thành ba nhóm: đã ghép, Snort chưa ghép, ML chưa ghép; mỗi nhóm
+    gom bằng merge_gap như group_into_incidents().
+
+    Nhờ vậy, hai alert chỉ nằm gần nhau (vd cách 20 s) không thành Confirmed, và phần
+    tấn công chỉ ML thấy (vd slowloris chạy liền sau một đợt flood) thành sự cố
+    Anomaly-only riêng thay vì bị gộp vào sự cố Confirmed của đợt flood.
+
+    Ví dụ, alert ML là cửa sổ [60, 120], Snort ở giây 70 và 300:
+        Snort 70 + ML [60, 120]  -> Confirmed
+        Snort 300                -> Signature-only (không có alert ML nào chứa nó)
+    """
+    incidents: list[Incident] = []
+
+    for pair_alerts in group_by_pair(alerts).values():
+        snort = [a for a in pair_alerts if a.source == "snort"]
+        ml = [a for a in pair_alerts if a.source == "ml"]
+        matched_snort, matched_ml = _match_by_overlap(snort, ml, tolerance)
+
+        matched = [a for a in snort if a.alert_id in matched_snort]
+        matched += [a for a in ml if a.alert_id in matched_ml]
+        snort_alone = [a for a in snort if a.alert_id not in matched_snort]
+        ml_alone = [a for a in ml if a.alert_id not in matched_ml]
+
+        for group in (matched, snort_alone, ml_alone):
+            if group:
+                incidents.extend(group_into_incidents(group, merge_gap))
+
+    incidents.sort(key=lambda i: (i.start, i.attacker_ip, i.target_ip))
+    return incidents
+
+
+def _match_by_overlap(
+    snort: list[Alert],
+    ml: list[Alert],
+    tolerance: dt.timedelta,
+) -> tuple[set[str], set[str]]:
+    """Trả về (alert_id Snort đã ghép, alert_id ML đã ghép) của một cặp IP.
+
+    Snort có thể có hàng nghìn alert khi bị flood, nên không so từng cặp (O(n*m)):
+      * alert ML: tìm nhị phân trong danh sách thời điểm Snort đã sắp xếp;
+      * alert Snort: xếp ML theo start, giữ max(end) cộng dồn, rồi tìm nhị phân.
+    """
+    if not snort or not ml:
+        return set(), set()
+
+    snort_times = sorted(a.start for a in snort)
+    matched_ml = {
+        m.alert_id for m in ml
+        if bisect.bisect_right(snort_times, m.end + tolerance)
+        > bisect.bisect_left(snort_times, m.start - tolerance)
+    }
+
+    ml_sorted = sorted(ml, key=lambda m: m.start)
+    ml_starts = [m.start for m in ml_sorted]
+    running_max_end: list[dt.datetime] = []
+    for m in ml_sorted:
+        running_max_end.append(m.end if not running_max_end else max(running_max_end[-1], m.end))
+
+    matched_snort = set()
+    for s in snort:
+        # alert ML bắt đầu không muộn hơn s + tolerance ...
+        idx = bisect.bisect_right(ml_starts, s.start + tolerance)
+        # ... và có alert trong số đó kết thúc không sớm hơn s - tolerance
+        if idx > 0 and running_max_end[idx - 1] >= s.start - tolerance:
+            matched_snort.add(s.alert_id)
+
+    return matched_snort, matched_ml
 
 
 def group_by_pair(alerts: Iterable[Alert]) -> dict[tuple[str, str], list[Alert]]:

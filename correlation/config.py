@@ -31,6 +31,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Grace period: chờ bấy nhiêu giây sau alert cuối rồi mới chốt sự cố, vì ML đến trễ.
     # Đề cương: tạm đặt 2 x chu kỳ xoay pcap (120 s) cho tới khi đo được P95 độ trễ.
     "finalize_delay_seconds": 120,
+    # Alert Snort và alert ML được ghép khi thời điểm alert Snort nằm trong khoảng
+    # flow/cửa sổ của alert ML, nới mỗi bên thêm bấy nhiêu giây (lệch đồng hồ, làm tròn).
+    "match_tolerance_seconds": 5,
 
     # --- Chế độ chạy liên tục ---
     "lookback_seconds": 7200,      # mỗi vòng đọc lại alert trong 2 giờ gần nhất
