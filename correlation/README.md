@@ -19,7 +19,7 @@ Chỉ dùng thư viện chuẩn Python 3.10+.
 | `config.py` | Cấu hình mặc định, đọc `config.json` |
 | `models.py` | `Alert` (một cảnh báo), `Incident` (một sự cố), ba trạng thái |
 | `normalize.py` | Chuyển alert Snort/ML gốc thành `Alert` chung, đảo chiều alert ML |
-| `engine.py` | Lõi đối chiếu: chuẩn hóa → lọc phạm vi → gom sự cố → chốt sự cố |
+| `engine.py` | Lõi đối chiếu: chuẩn hóa → lọc phạm vi → ghép từng cặp alert → gom sự cố → chốt sự cố |
 | `es_client.py` | Đọc/ghi Elasticsearch, index template |
 | `evaluate.py` | Chấm Snort / ML / Hybrid bằng ground-truth: Precision, Recall, F1, FPR |
 | `ids-correlation.service`, `install_service.sh` | Chạy worker nền bằng systemd trên máy IDS |
@@ -36,12 +36,45 @@ Chỉ dùng thư viện chuẩn Python 3.10+.
    của Snort. Alert ngoài phạm vi (vd mDNS tới `224.0.0.251`) được đếm vào `out_of_scope`.
 3. **Khóa đối chiếu = (attacker_ip, target_ip)**, không dùng 5-tuple: alert Snort theo tốc độ
    chỉ mang 5-tuple của một gói, alert cửa sổ của ML không có cổng nguồn.
-4. **Thời gian = thời điểm sự kiện**: Snort `@timestamp`; ML `[flow_start_time, flow_end_time]`
-   (flow, hoặc cửa sổ 60 s). Alert cùng cặp IP chồng nhau hoặc cách nhau ≤ `merge_gap_seconds`
-   được gộp thành một sự cố.
-5. **Grace period** (`finalize_delay_seconds`): nhánh ML trễ hơn Snort (pcap 60 s +
-   CICFlowMeter + suy luận), nên sự cố chỉ được chốt khi đã qua khoảng này kể từ sự kiện cuối.
-   Mặc định 120 s (= 2 × chu kỳ xoay pcap, theo đề cương) cho tới khi đo được P95 độ trễ thật.
+4. **Thời gian = thời điểm sự kiện**: Snort `@timestamp` (một thời điểm); ML
+   `[flow_start_time, flow_end_time]` (một khoảng: flow, hoặc cửa sổ 60 s).
+5. **Ghép từng cặp alert theo thời gian chồng nhau.** Trong mỗi cặp (attacker, target):
+   - alert Snort **đã ghép** nếu thời điểm của nó nằm trong khoảng của ít nhất một alert ML,
+     nới mỗi bên `match_tolerance_seconds` (mặc định 5 s, bù lệch đồng hồ);
+   - alert ML **đã ghép** nếu trong khoảng của nó có ít nhất một alert Snort.
+6. **Gom thành sự cố.** Alert được chia ba nhóm — đã ghép, chỉ Snort, chỉ ML — rồi trong từng
+   nhóm, alert cách nhau ≤ `merge_gap_seconds` (60 s) được gộp thành một sự cố. Nhóm đã ghép cho
+   sự cố `Confirmed`, hai nhóm còn lại cho `Signature-only` và `Anomaly-only`. Ví dụ:
+
+   ```
+   Phút:          02:47        02:48        02:49        02:50
+   ML (cửa sổ):  [=========]  [=========]  [=========]
+   Snort:          x  x x                                  x
+   Kết quả:      Confirmed    Anomaly-only (02:48–02:49)    Signature-only
+                 (flood)      (slowloris, không có rule)     (brute force)
+   ```
+
+   Hai alert chỉ nằm *gần* nhau (vd báo nhầm của Snort và của ML cách nhau 20 s) không thành
+   `Confirmed`; phần tấn công chỉ ML thấy chạy liền sau một đợt có rule vẫn hiện thành
+   `Anomaly-only` riêng.
+7. **Grace period** (`finalize_delay_seconds`): nhánh ML trễ hơn Snort (pcap 60 s +
+   CICFlowMeter + suy luận), nên sự cố chỉ được chốt khi đã qua khoảng này kể từ alert cuối.
+   Mặc định 120 s, lớn hơn P95 độ trễ ML đo được ở lượt 16/12 (89 s).
+8. **Ghi kết quả.** Mỗi vòng đọc lại `lookback_seconds` gần nhất và tính lại từ đầu. Sự cố có
+   `_id` cố định = SHA-256 của (attacker, target, thời điểm bắt đầu), nên chạy lại chỉ ghi đè,
+   không tạo bản trùng.
+
+### Tham số chính (`config.py`, ghi đè trong `config.json`)
+
+| Khóa | Mặc định | Ý nghĩa |
+|---|---|---|
+| `home_net` | `["192.168.189.138/32"]` | Tài sản cần bảo vệ, giống `HOME_NET` của Snort |
+| `match_tolerance_seconds` | 5 | Sai số khi ghép alert Snort với khoảng của alert ML |
+| `merge_gap_seconds` | 60 | Khoảng cách tối đa giữa hai alert để gộp chung một sự cố |
+| `finalize_delay_seconds` | 120 | Grace period trước khi chốt sự cố |
+| `poll_seconds` | 30 | Chu kỳ chạy |
+| `lookback_seconds` | 7200 | Mỗi vòng đọc lại bao nhiêu giây gần nhất |
+| `max_alerts_per_query` | 10000 | Số alert tối đa đọc mỗi nhánh một lần |
 
 ## Chạy
 
@@ -108,7 +141,9 @@ nên Snort (ít alert nhờ `event_filter`) và ML (nhiều alert theo flow) đ�
 | `ids-alerts-*`, `ids-ml-alerts-*` | ô nào Snort / ML báo |
 
 Hệ thống được chấm: `Snort`, `ML` (cùng `ML-flow`, `ML-window`), `Hybrid-AND` (cả hai cùng báo
-= *Confirmed*), `Hybrid-OR` (một trong hai báo). Quy ước:
+trong ô, tương ứng *Confirmed*), `Hybrid-OR` (một trong hai báo). `evaluate.py` tự tính từ alert
+gốc theo ô, không đọc `ids-correlated-*`, nên đổi cách ghép của worker không làm đổi bảng điểm.
+Quy ước:
 
 - Chỉ chấm ô có trong ground-truth; IP khác (gateway, mDNS…) không được chấm.
 - Hoạt động kéo dài qua ranh giới phút thì mọi phút nó chạm tới đều được tính.
@@ -148,12 +183,13 @@ ground-truth; đổi bằng `--since` / `--until`.
 
 ## Hạn chế đã biết
 
-- Tấn công liên tục từ một IP được gộp thành **một** sự cố dài (vd cả `test_attacks.sh` trong
-  4 phút → 1 sự cố `Confirmed` gồm `ddos`, `port-scan`, `brute-force`). Để đánh giá Precision/
-  Recall theo từng loại tấn công nên dùng đơn vị nhỏ hơn (attacker, target, cửa sổ 60 s).
-- Nếu một alert ML đến muộn hơn grace period **và** có thời điểm bắt đầu sớm hơn alert đầu tiên
-  của sự cố, sự cố có thể bị ghi thành hai document. Grace period đặt theo P95 độ trễ đo được
-  để giảm trường hợp này.
+- Một đợt tấn công bị tách thành nhiều sự cố theo trạng thái. Muốn xem cả 
+  chiến dịch thì lọc theo `attacker_ip` trên Kibana.
+- Ghép chỉ dựa vào cặp IP và thời gian, không xét loại tấn công: alert SSH của Snort và alert
+  flood của ML trong cùng khoảng thời gian vẫn thành `Confirmed`.
+- Nếu alert ML đến muộn hơn grace period, sự cố đã chốt (vd `Signature-only`) có thể được tính
+  lại thành `Confirmed` với thời điểm bắt đầu khác, tức `_id` khác; document cũ vẫn nằm lại trong
+  ES. Grace period đặt lớn hơn P95 độ trễ ML để giảm trường hợp này.
 - Mỗi lần đọc tối đa `max_alerts_per_query` alert mỗi nhánh (mặc định 10.000); vượt quá sẽ có
   cảnh báo trong log.
 
@@ -163,7 +199,7 @@ Chạy bằng pytest có sẵn trong môi trường của ML:
 
 ```bash
 cd correlation
-~/tlcn/ML_Branch/.venv/bin/python -m pytest -q -p no:cacheprovider tests   # mong đợi: 31 passed
+~/tlcn/ML_Branch/.venv/bin/python -m pytest -q -p no:cacheprovider tests   # mong đợi: 36 passed
 ```
 
 Hoặc cài pytest cho Python hệ thống: `sudo apt-get install -y python3-pytest` rồi

@@ -7,20 +7,19 @@
         |  Bước 2. lọc phạm vi        keep_in_scope()
         v
     Alert nhắm vào Victim
-        |  Bước 3. ghép + gom sự cố   group_by_overlap()
+        |  Bước 3. ghép + gom sự cố   group_into_incidents()
         v
     Incident (đang mở hoặc đã xong)
         |  Bước 4. chốt sự cố         pick_finished()
         v
     Incident đã chốt -> Confirmed / Signature-only / Anomaly-only
-
-File này không đọc hay ghi Elasticsearch, nên test được hoàn toàn bằng dữ liệu giả.
 """
 
 from __future__ import annotations
 
 import bisect
 import datetime as dt
+import itertools
 import logging
 from dataclasses import asdict, dataclass
 from typing import Any, Iterable
@@ -84,12 +83,15 @@ def correlate(
         alerts = keep_in_scope(alerts, home_net, stats)
 
     tolerance = dt.timedelta(seconds=cfg["match_tolerance_seconds"])
-    incidents = group_by_overlap(alerts, merge_gap, tolerance)
+    incidents = group_into_incidents(alerts, merge_gap, tolerance)
 
     finished = pick_finished(incidents, now, grace_period, merge_gap,
                              window_start, finalize_all, stats)
 
-    count_statuses(finished, stats)
+    statuses = [incident.status for incident in finished]
+    stats.confirmed = statuses.count(CONFIRMED)
+    stats.signature_only = statuses.count(SIGNATURE_ONLY)
+    stats.anomaly_only = statuses.count(ANOMALY_ONLY)
     return finished, stats
 
 
@@ -137,27 +139,43 @@ def keep_in_scope(alerts: list[Alert], home_net: list[Network], stats: Stats) ->
 
 
 # ---------------------------------------------------------------------------
-# Bước 3: gom thành sự cố
+# Bước 3: ghép hai nhánh và gom thành sự cố
 # ---------------------------------------------------------------------------
 
-def group_into_incidents(alerts: Iterable[Alert], merge_gap: dt.timedelta) -> list[Incident]:
-    """Gom alert thành sự cố.
+def group_into_incidents(
+    alerts: Iterable[Alert],
+    merge_gap: dt.timedelta,
+    tolerance: dt.timedelta,
+) -> list[Incident]:
+    """Ghép hai nhánh rồi gom alert thành sự cố.
 
-    Với từng cặp (attacker, target), xếp alert theo thời gian rồi duyệt lần lượt:
-      * alert bắt đầu trước khi sự cố hiện tại kết thúc + merge_gap -> cùng sự cố;
-      * ngược lại -> đóng sự cố hiện tại, mở sự cố mới.
+    1. Với từng cặp (attacker, target), gắn nhãn cho mỗi alert:
+         "both"  - alert đã ghép với alert của nhánh kia (xem _match_by_overlap);
+         "snort" / "ml" - chưa ghép.
+    2. Gom theo khóa (attacker, target, nhãn): xếp alert theo thời gian rồi duyệt lần lượt;
+       alert bắt đầu trước khi sự cố hiện tại kết thúc + merge_gap thì vào cùng sự cố,
+       ngược lại mở sự cố mới.
 
-    Ví dụ, merge_gap = 60 s, các alert ở giây 0, 50, 100, 400:
-        0, 50, 100 -> sự cố 1 (mỗi alert cách alert trước <= 60 s)
-        400        -> sự cố 2 (cách 300 s)
+    Sự cố nhãn "both" là Confirmed, "snort" là Signature-only, "ml" là Anomaly-only.
+    Hai alert chỉ nằm gần nhau (vd cách 20 s) không thành Confirmed, và phần tấn công chỉ
+    ML thấy (vd slowloris chạy liền sau một đợt flood) thành sự cố Anomaly-only riêng.
+
+    Ví dụ, merge_gap = 60 s, alert ML là cửa sổ [60, 120], Snort ở giây 70, 100 và 300:
+        Snort 70, 100 + ML [60, 120]  -> Confirmed
+        Snort 300                     -> Signature-only (không có alert ML nào chứa nó)
     """
+    groups: dict[tuple[str, str, str], list[Alert]] = {}
+    for (attacker, target), pair_alerts in group_by_pair(alerts).items():
+        matched = _match_by_overlap(pair_alerts, tolerance)
+        for alert in pair_alerts:
+            label = "both" if alert in matched else alert.source
+            groups.setdefault((attacker, target, label), []).append(alert)
+
     incidents: list[Incident] = []
-
-    for pair_alerts in group_by_pair(alerts).values():
-        pair_alerts.sort(key=lambda a: (a.start, a.end, a.source, a.alert_id))
-
-        current = Incident.starting_with(pair_alerts[0])
-        for alert in pair_alerts[1:]:
+    for group in groups.values():
+        group.sort(key=lambda a: (a.start, a.end, a.source, a.alert_id))
+        current = Incident.starting_with(group[0])
+        for alert in group[1:]:
             if alert.start <= current.end + merge_gap:
                 current.add(alert)
             else:
@@ -169,84 +187,39 @@ def group_into_incidents(alerts: Iterable[Alert], merge_gap: dt.timedelta) -> li
     return incidents
 
 
-def group_by_overlap(
-    alerts: Iterable[Alert],
-    merge_gap: dt.timedelta,
-    tolerance: dt.timedelta,
-) -> list[Incident]:
-    """Gom alert thành sự cố, ghép hai nhánh theo từng cặp alert.
+def _match_by_overlap(alerts: list[Alert], tolerance: dt.timedelta) -> set[Alert]:
+    """Trả về các alert (của một cặp IP) đã ghép được với alert của nhánh kia.
 
-    Bước 3a. Với từng cặp (attacker, target), đánh dấu từng alert:
-      * alert Snort "đã ghép" nếu thời điểm của nó nằm trong khoảng [start, end] của
-        ít nhất một alert ML (nới mỗi bên thêm tolerance);
-      * alert ML "đã ghép" nếu trong khoảng của nó có ít nhất một alert Snort.
-    Bước 3b. Chia alert thành ba nhóm: đã ghép, Snort chưa ghép, ML chưa ghép; mỗi nhóm
-    gom bằng merge_gap như group_into_incidents().
+      * alert Snort đã ghép nếu thời điểm của nó nằm trong khoảng [start, end] của ít nhất
+        một alert ML, nới mỗi bên thêm tolerance;
+      * alert ML đã ghép nếu trong khoảng của nó có ít nhất một alert Snort.
 
-    Nhờ vậy, hai alert chỉ nằm gần nhau (vd cách 20 s) không thành Confirmed, và phần
-    tấn công chỉ ML thấy (vd slowloris chạy liền sau một đợt flood) thành sự cố
-    Anomaly-only riêng thay vì bị gộp vào sự cố Confirmed của đợt flood.
-
-    Ví dụ, alert ML là cửa sổ [60, 120], Snort ở giây 70 và 300:
-        Snort 70 + ML [60, 120]  -> Confirmed
-        Snort 300                -> Signature-only (không có alert ML nào chứa nó)
+    Khi bị flood, mỗi nhánh có hàng nghìn alert. So từng cặp (O(n*m)) mất khoảng 2s, 
+	nên dùng tìm nhị phân trên danh sách đã sắp xếp (khoảng 0,01 s).
     """
-    incidents: list[Incident] = []
-
-    for pair_alerts in group_by_pair(alerts).values():
-        snort = [a for a in pair_alerts if a.source == "snort"]
-        ml = [a for a in pair_alerts if a.source == "ml"]
-        matched_snort, matched_ml = _match_by_overlap(snort, ml, tolerance)
-
-        matched = [a for a in snort if a.alert_id in matched_snort]
-        matched += [a for a in ml if a.alert_id in matched_ml]
-        snort_alone = [a for a in snort if a.alert_id not in matched_snort]
-        ml_alone = [a for a in ml if a.alert_id not in matched_ml]
-
-        for group in (matched, snort_alone, ml_alone):
-            if group:
-                incidents.extend(group_into_incidents(group, merge_gap))
-
-    incidents.sort(key=lambda i: (i.start, i.attacker_ip, i.target_ip))
-    return incidents
-
-
-def _match_by_overlap(
-    snort: list[Alert],
-    ml: list[Alert],
-    tolerance: dt.timedelta,
-) -> tuple[set[str], set[str]]:
-    """Trả về (alert_id Snort đã ghép, alert_id ML đã ghép) của một cặp IP.
-
-    Snort có thể có hàng nghìn alert khi bị flood, nên không so từng cặp (O(n*m)):
-      * alert ML: tìm nhị phân trong danh sách thời điểm Snort đã sắp xếp;
-      * alert Snort: xếp ML theo start, giữ max(end) cộng dồn, rồi tìm nhị phân.
-    """
+    snort = [a for a in alerts if a.source == "snort"]
+    ml = sorted((a for a in alerts if a.source == "ml"), key=lambda m: m.start)
     if not snort or not ml:
-        return set(), set()
+        return set()
 
-    snort_times = sorted(a.start for a in snort)
-    matched_ml = {
-        m.alert_id for m in ml
+    # Alert ML: có thời điểm Snort nào nằm trong [start - tolerance, end + tolerance] không?
+    snort_times = sorted(s.start for s in snort)
+    matched = {
+        m for m in ml
         if bisect.bisect_right(snort_times, m.end + tolerance)
         > bisect.bisect_left(snort_times, m.start - tolerance)
     }
 
-    ml_sorted = sorted(ml, key=lambda m: m.start)
-    ml_starts = [m.start for m in ml_sorted]
-    running_max_end: list[dt.datetime] = []
-    for m in ml_sorted:
-        running_max_end.append(m.end if not running_max_end else max(running_max_end[-1], m.end))
-
-    matched_snort = set()
+    # Alert Snort: trong các alert ML bắt đầu không muộn hơn s + tolerance, alert kết thúc
+    # muộn nhất có kết thúc không sớm hơn s - tolerance không?
+    ml_starts = [m.start for m in ml]
+    latest_end = list(itertools.accumulate((m.end for m in ml), max))
     for s in snort:
-        # alert ML bắt đầu không muộn hơn s + tolerance ...
         idx = bisect.bisect_right(ml_starts, s.start + tolerance)
-        # ... và có alert trong số đó kết thúc không sớm hơn s - tolerance
-        if idx > 0 and running_max_end[idx - 1] >= s.start - tolerance:
-            matched_snort.add(s.alert_id)
+        if idx > 0 and latest_end[idx - 1] >= s.start - tolerance:
+            matched.add(s)
 
-    return matched_snort, matched_ml
+    return matched
 
 
 def group_by_pair(alerts: Iterable[Alert]) -> dict[tuple[str, str], list[Alert]]:
@@ -288,16 +261,6 @@ def pick_finished(
 
     stats.finished = len(finished)
     return finished
-
-
-def count_statuses(incidents: list[Incident], stats: Stats) -> None:
-    for incident in incidents:
-        if incident.status == CONFIRMED:
-            stats.confirmed += 1
-        elif incident.status == SIGNATURE_ONLY:
-            stats.signature_only += 1
-        elif incident.status == ANOMALY_ONLY:
-            stats.anomaly_only += 1
 
 
 # ---------------------------------------------------------------------------
