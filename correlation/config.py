@@ -40,11 +40,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "poll_seconds": 30,            # 30 giây chạy một vòng
     "max_alerts_per_query": 10000,
 
-    # --- Mức tin cậy cho từng trạng thái ---
+    # --- Mức ưu tiên xử lý cho từng trạng thái (nhãn thứ tự, không phải xác suất) ---
     "confidence": {
-        CONFIRMED: {"level": "high", "score": 0.9},
-        SIGNATURE_ONLY: {"level": "medium", "score": 0.7},
-        ANOMALY_ONLY: {"level": "low", "score": 0.4},
+        CONFIRMED: "high",
+        SIGNATURE_ONLY: "medium",
+        ANOMALY_ONLY: "low",
     },
 }
 

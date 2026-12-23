@@ -294,8 +294,7 @@ def to_document(incident: Incident, cfg: dict[str, Any], now: dt.datetime) -> di
         "target_ip": incident.target_ip,
         # Kết luận
         "status": status,
-        "confidence": confidence["level"],
-        "confidence_score": confidence["score"],
+        "confidence": confidence,
         "categories": categories,
         "category": category,
         # Bằng chứng phía Snort

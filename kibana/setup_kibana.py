@@ -620,7 +620,7 @@ def build_dashboard_objects() -> list[dict[str, Any]]:
             x=24,
             y=18,
         ),
-        # Hàng 4: top target + confidence
+        # Hàng 4: top target + mức ưu tiên (confidence)
         _horizontal_bar_panel(
             "p-top-targets",
             "Top 10 IP mục tiêu",
@@ -633,9 +633,9 @@ def build_dashboard_objects() -> list[dict[str, Any]]:
         ),
         _donut_panel(
             "p-confidence-donut",
-            "Mức tin cậy",
+            "Mức ưu tiên",
             field="confidence",
-            column_label="Mức tin cậy",
+            column_label="Mức ưu tiên",
             size=5,
             x=24,
             y=30,

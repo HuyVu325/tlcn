@@ -32,7 +32,6 @@ INDEX_TEMPLATE: dict[str, Any] = {
                 "target_ip": {"type": "ip"},
                 "status": {"type": "keyword"},
                 "confidence": {"type": "keyword"},
-                "confidence_score": {"type": "float"},
                 "categories": {"type": "keyword"},
                 "category": {"type": "keyword"},
                 "snort_alert_count": {"type": "integer"},

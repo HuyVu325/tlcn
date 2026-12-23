@@ -3,11 +3,13 @@
 Đối chiếu alert của **Snort 3** (`ids-alerts-*`) và **nhánh ML** (`ids-ml-alerts-*`) trong
 Elasticsearch, gom thành *sự cố* (incident) và ghi vào `ids-correlated-YYYY.MM.DD`.
 
-| Trạng thái | Khi nào | Tin cậy |
+| Trạng thái | Khi nào | Mức ưu tiên (`confidence`) |
 |---|---|---|
-| `Confirmed` | cả Snort và ML cùng phát hiện | high (0.9) |
-| `Signature-only` | chỉ Snort phát hiện | medium (0.7) |
-| `Anomaly-only` | chỉ ML phát hiện — có thể là tấn công chưa có rule **hoặc** báo động giả | low (0.4) |
+| `Confirmed` | cả Snort và ML cùng phát hiện | high |
+| `Signature-only` | chỉ Snort phát hiện | medium |
+| `Anomaly-only` | chỉ ML phát hiện — có thể là tấn công chưa có rule **hoặc** báo động giả | low |
+
+`high`/`medium`/`low`.
 
 Chỉ dùng thư viện chuẩn Python 3.10+.
 

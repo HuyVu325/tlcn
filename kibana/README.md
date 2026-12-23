@@ -15,7 +15,7 @@ Dashboard **Hybrid IDS — Alert Correlation** (`ids-correlated-dashboard`) gồ
 | Top 10 IP tấn công | Horizontal bar theo `attacker_ip` |
 | Phân bố loại tấn công | Donut theo `category` (`ddos`, `port-scan`, `brute-force`, `multiple`, `unknown`) |
 | Top 10 IP mục tiêu | Horizontal bar theo `target_ip` |
-| Mức tin cậy | Donut theo `confidence` (`high`, `medium`, `low`) |
+| Mức ưu tiên | Donut theo `confidence` (`high`, `medium`, `low`) |
 | Chi tiết sự cố gần đây | Bảng Discover (saved search) các sự cố mới nhất |
 
 Các trường hiển thị trong bảng chi tiết: `@timestamp`, `status`, `category`,
